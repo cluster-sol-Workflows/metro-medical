@@ -1,0 +1,101 @@
+name: Build & Deploy Metro Medical to Cloudflare Pages
+
+on:
+  # Triggered by the CMS publish button after writing to the content repo
+  repository_dispatch:
+    types: [inventory-updated]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "pages-metro-medical"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Website SOURCE comes from the public web repo
+      - name: Checkout website source
+        uses: actions/checkout@v4
+        with:
+          repository: cluster-sol/metro-medical
+          ref: main
+          path: site
+
+      # 2. Live inventory from the PRIVATE content repo
+      - name: Fetch inventory from private content repo
+        env:
+          CONTENT_TOKEN: ${{ secrets.CONTENT_TOKEN }}
+        run: |
+          if [ -z "$CONTENT_TOKEN" ]; then
+            echo "::error::CONTENT_TOKEN secret is not set. Add a fine-grained PAT (Contents: Read) for cluster-sol-backend/metro-medical."
+            exit 1
+          fi
+          curl -fsSL \
+            -H "Authorization: Bearer ${CONTENT_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: metro-medical-workflow" \
+            "https://api.github.com/repos/cluster-sol-backend/metro-medical/contents/inventory.json?ref=main" \
+            -o /tmp/inv_meta.json
+          python3 - <<'PY'
+import json, base64
+meta = json.load(open("/tmp/inv_meta.json"))
+content = base64.b64decode(meta["content"]).decode("utf-8")
+data = json.loads(content)  # validate JSON
+open("site/_data/inventory.json", "w").write(content)
+print("inventory items:", len(data.get("items", [])), "| updated_at:", data.get("updated_at"))
+PY
+
+      # 3. Medicine images from the PRIVATE content repo (images/ dir)
+      - name: Fetch medicine images from private content repo
+        env:
+          CONTENT_TOKEN: ${{ secrets.CONTENT_TOKEN }}
+        run: |
+          mkdir -p site/images/medicines
+          curl -fsSL \
+            -H "Authorization: Bearer ${CONTENT_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: metro-medical-workflow" \
+            "https://api.github.com/repos/cluster-sol-backend/metro-medical/contents/images?ref=main" \
+            -o /tmp/img_meta.json || { echo "No images/ directory in content repo — skipping."; exit 0; }
+          python3 - <<'PY'
+import json, os, urllib.request
+entries = json.load(open("/tmp/img_meta.json"))
+token = os.environ["CONTENT_TOKEN"]
+count = 0
+for e in entries:
+    if e.get("type") != "file":
+        continue
+    url = e.get("download_url")
+    if not url:
+        continue
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req) as r:
+        data = r.read()
+    with open(f"site/images/medicines/{e['name']}", "wb") as f:
+        f.write(data)
+    count += 1
+print("downloaded images:", count)
+PY
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: site
+
+      - name: Build Jekyll site
+        run: bundle exec jekyll build
+        working-directory: site
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --project-name metro-medical
+          workingDirectory: site
