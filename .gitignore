@@ -1,0 +1,3 @@
+# Keep the README local-only (this repo is public and should not
+# contain deployment secrets/docs)
+README.md
