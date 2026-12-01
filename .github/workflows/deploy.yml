@@ -17,25 +17,26 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      # 1. Website SOURCE comes from the public web repo
-      - name: Checkout website source
+      # 1. Website SOURCE — PRIVATE web repo (requires GH_PAT)
+      - name: Checkout website source (private)
         uses: actions/checkout@v4
         with:
           repository: cluster-sol/metro-medical
           ref: main
+          token: ${{ secrets.GH_PAT }}
           path: site
 
       # 2. Live inventory from the PRIVATE content repo
       - name: Fetch inventory from private content repo
         env:
-          CONTENT_TOKEN: ${{ secrets.CONTENT_TOKEN }}
+          GH_PAT: ${{ secrets.GH_PAT }}
         run: |
-          if [ -z "$CONTENT_TOKEN" ]; then
-            echo "::error::CONTENT_TOKEN secret is not set. Add a fine-grained PAT (Contents: Read) for cluster-sol-backend/metro-medical."
+          if [ -z "$GH_PAT" ]; then
+            echo "::error::GH_PAT secret is not set. Add a PAT (repo scope or fine-grained Contents:Read on cluster-sol/metro-medical + cluster-sol-backend/metro-medical)."
             exit 1
           fi
           curl -fsSL \
-            -H "Authorization: Bearer ${CONTENT_TOKEN}" \
+            -H "Authorization: Bearer ${GH_PAT}" \
             -H "Accept: application/vnd.github+json" \
             -H "User-Agent: metro-medical-workflow" \
             "https://api.github.com/repos/cluster-sol-backend/metro-medical/contents/inventory.json?ref=main" \
@@ -52,11 +53,11 @@ PY
       # 3. Medicine images from the PRIVATE content repo (images/ dir)
       - name: Fetch medicine images from private content repo
         env:
-          CONTENT_TOKEN: ${{ secrets.CONTENT_TOKEN }}
+          GH_PAT: ${{ secrets.GH_PAT }}
         run: |
           mkdir -p site/images/medicines
           curl -fsSL \
-            -H "Authorization: Bearer ${CONTENT_TOKEN}" \
+            -H "Authorization: Bearer ${GH_PAT}" \
             -H "Accept: application/vnd.github+json" \
             -H "User-Agent: metro-medical-workflow" \
             "https://api.github.com/repos/cluster-sol-backend/metro-medical/contents/images?ref=main" \
@@ -64,7 +65,7 @@ PY
           python3 - <<'PY'
 import json, os, urllib.request
 entries = json.load(open("/tmp/img_meta.json"))
-token = os.environ["CONTENT_TOKEN"]
+token = os.environ["GH_PAT"]
 count = 0
 for e in entries:
     if e.get("type") != "file":
